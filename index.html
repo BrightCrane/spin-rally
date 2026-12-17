@@ -21,7 +21,7 @@ button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 <canvas id="c" width="1920" height="1200"></canvas>
 <p><b>WASD</b> move. <b>Shift</b> dash. <b>← or →</b> hit and serve. <b>↑</b> smash (ball glowing purple). <b>↓</b> slice. <b>Space</b> super shot when the bar is full. <b>G</b> slows time for a mega super: press it while the ball is coming, get there and hit. <b>Play a friend</b>: press it, then send your friend the link that appears. Each return in a rally makes the ball faster and fierier. There is a short delay between swings.<br>← only hits balls on your left and → only on your right. Move after your hit to add spin: sideways curves it, forward is topspin, backward is backspin, and a dash spins it much harder. Moving fast as you hit adds power; hit right after a dash for the fastest shot.</p>
 </main>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 const g=document.getElementById('c').getContext('2d'),G=500,NET=137,NH=15,SMASH=30;
 const LV=(g.scale(2,2),[{spd:120,react:.28,err:.13,aim:.25,sup:.9,sm:.5,lob:.3},{spd:220,react:.13,err:.055,aim:.65,sup:.6,sm:.22,lob:.12},{spd:430,react:.02,err:.004,aim:1,sup:.22,sm:.05,lob:0},{spd:560,react:0,err:.0015,aim:1,sup:.14,sm:.035,lob:0},{spd:900,react:0,err:0,aim:1,sup:0,sm:0,lob:0}]);
@@ -227,10 +227,13 @@ addEventListener('keydown',e=>{if(mode!==2)return onKey(e);const c=e.code;if(/Ar
 addEventListener('keyup',e=>{keys[e.code]=false;if(mode===2)send()});addEventListener('blur',()=>keys={});
 /* two-player: the host runs the match; player 2 is handled by mirroring the table */
 let wait='',mode=0,Q,meter2=0,gm2=0,other=null,seen=0,seq=0,acts=[],lastSnap=null,sent=0;
-let peer=null,conn=null,mine={},theirs={};
-const room={peers(){const l=[{peer:peer&&peer.id||'me',sameTab:true,presence:mine}];if(conn&&conn.open)l.push({peer:conn.peer,sameTab:false,presence:theirs});return l},
- presence(o){Object.assign(mine,o);if(conn&&conn.open)conn.send(mine)},
- leave(){const p=peer;peer=conn=null;mine={};theirs={};if(p)p.destroy();invite('')}};
+/* messages go through a public relay, so no direct connection between the two computers is needed */
+const RELAY='wss://broker.emqx.io:8084/mqtt',rid=()=>Math.random().toString(36).slice(2,10),myId=rid();
+let net=null,out='',mine={},theirs={},theirId=null,heard=0,beat=0;
+function push(extra){if(net&&net.connected&&out)net.publish(out,JSON.stringify({id:myId,p:mine,...extra}))}
+const room={peers(){const l=[{peer:myId,sameTab:true,presence:mine}];if(theirId&&Date.now()-heard<10000)l.push({peer:theirId,sameTab:false,presence:theirs});return l},
+ presence(o){Object.assign(mine,o);push()},
+ leave(){push({bye:1});clearInterval(beat);if(net)net.end();net=null;out='';mine={};theirs={};theirId=null;invite('')}};
 function invite(t){document.getElementById('invite').textContent=t}
 function fresh(){return{x:0,z:-10,vx:0,vz:0,dash:0,cd:0,sw:0,swcd:0,slow:0,anim:0}}
 function FOE(){return mode?'Friend':'AI'}
@@ -240,18 +243,23 @@ function flip(){const b=ball;if(b){for(const k of['x','vx','vz','ax','side','tx'
  [P,Q]=[Q,P];[meter,meter2]=[meter2,meter];[gm,gm2]=[gm2,gm];server=1-server;farSide()}
 function quit(){if(mode&&room)room.presence({h:null,j:null,s:null,busy:null,a:null,k:null});mode=0;other=null;wait='';room.leave()}
 document.getElementById('mp').onclick=function(){this.blur();
- if(typeof Peer==='undefined')return invite('Online play could not load. Check your connection and refresh.');
+ if(typeof mqtt==='undefined')return invite('Online play could not load. Check your connection and refresh.');
  quit();newGame();acts=[];seq=0;lastSnap=null;btns.forEach(b=>b.setAttribute('aria-pressed',false));
- const host=location.hash.startsWith('#join=')?location.hash.slice(6):null,p=peer=new Peer();
- invite('Connecting…');if(host){wait='Connecting to your friend…';setTimeout(()=>{if(peer===p&&!mode)wait='No connection. Ask for a new link.'},15000)}
- p.on('error',e=>{if(peer!==p)return;quit();newGame();if(host)wait='Could not connect';invite('Could not connect ('+e.type+'). Ask for a fresh link, or try another network.')});
- const wire=c=>{conn=c;c.on('data',d=>{if(conn!==c)return;theirs=d;
-   if(host&&!mode&&d.h){mode=2;wait='';other=c.peer;invite('Connected. You are Player 2.');room.presence({j:other,a:[],k:{}})}});
-  c.on('close',()=>{if(conn!==c)return;conn=null;theirs={};invite(mode===1?'Your friend left. They can use the same link to rejoin.':'The host left.')})};
- p.on('open',id=>{if(peer!==p)return;
-  if(host){const c=p.connect(host,{reliable:true});wire(c)}
-  else{mode=1;mine={h:1};invite('Send your friend this link: '+location.href.split('#')[0]+'#join='+id);say('Waiting for your friend')}});
- p.on('connection',c=>{if(host||(conn&&conn.open))return c.on('open',()=>c.close());wire(c);c.on('open',()=>c.send(mine))})};
+ const host=location.hash.startsWith('#join=')?location.hash.slice(6):null,code=host||rid(),base='spinrally/'+code+'/';
+ const c=net=mqtt.connect(RELAY,{connectTimeout:10000});out=base+(host?'g':'h');invite('Connecting…');
+ if(host)wait='Connecting to your friend…';
+ c.on('connect',()=>{if(net!==c)return;c.subscribe(base+(host?'h':'g'),e=>{if(e||net!==c)return;
+   if(host)invite('Looking for the host…');
+   else{if(!mode){mode=1;mine={h:1};say('Waiting for your friend')}invite('Send your friend this link: '+location.href.split('#')[0]+'#join='+code)}
+   push()})});
+ c.on('message',(t,m)=>{if(net!==c)return;let d;try{d=JSON.parse(m)}catch(e){return}
+   if(theirId&&d.id!==theirId&&Date.now()-heard<10000)return;
+   if(d.bye){if(d.id===theirId){theirId=null;theirs={}}return}
+   theirId=d.id;theirs=d.p;heard=Date.now();
+   if(host&&!mode&&d.p.h){mode=2;wait='';other=d.id;invite('Connected. You are Player 2.');room.presence({j:other,a:[],k:{}})}});
+ beat=setInterval(push,1000);
+ setTimeout(()=>{if(net!==c||(host?mode:c.connected))return;const why=c.connected?'Host not found. Ask for a new link.':'Cannot reach the relay server.';if(host)wait=why;invite(why)},12000)};
+addEventListener('pagehide',()=>push({bye:1}));
 function move(dt){const ix=(keys.KeyD?1:0)-(keys.KeyA?1:0),iz=(keys.KeyW?1:0)-(keys.KeyS?1:0);
  for(const k of['anim','momT','slow','cd','swcd','sw','dash'])P[k]-=dt;
  if(!(P.dash>0)){P.vx=ix*220;P.vz=iz*180}P.x=clamp(P.x+P.vx*dt,-150,150);P.z=clamp(P.z+P.vz*dt,-60,100)}
