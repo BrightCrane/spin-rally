@@ -223,13 +223,14 @@ const onKey=(e=>{const c=e.code;if(/Arrow|Space|Shift|Key[WASD]/.test(c))e.preve
  if(state==='serve'&&!server&&t!=='smash'){const sup=t==='super';if(sup)meter=0;
   shot(0,P.x+P.dir*20,25,Math.min(P.z,0),P.dir*25+rnd(-20,20),rnd(190,235),sup?.55:.9,0,t==='slice'?-.7:0,t);aiSees();return}
  if(P.swcd<=0){P.type=t;P.sw=.2;P.swcd=.65;P.anim=.32;P.kind=t}});
-addEventListener('keydown',e=>{if(mode!==2)return onKey(e);const c=e.code;if(/Arrow|Space|Shift|Key[WASDG]/.test(c))e.preventDefault();keys[c]=true;if(!e.repeat&&/Arrow|Space|Shift|KeyG/.test(c))acts=[...acts.slice(-5),[++seq,c,{...keys}]];send()});
+addEventListener('keydown',e=>{if(mode!==2)return onKey(e);const c=e.code;if(/Arrow|Space|Shift|Key[WASDG]/.test(c))e.preventDefault();keys[c]=true;if(!e.repeat&&c.startsWith('Shift')&&!(my.cd>0)){const x=(keys.KeyD?1:0)-(keys.KeyA?1:0),z=(keys.KeyW?1:0)-(keys.KeyS?1:0);if(x||z){my.vx=x*620;my.vz=z*420;my.dash=.11;my.cd=.45}}
+ if(!e.repeat&&/Arrow|Space|Shift|KeyG/.test(c))acts=[...acts.slice(-5),[++seq,c,{...keys}]];send()});
 addEventListener('keyup',e=>{keys[e.code]=false;if(mode===2)send()});addEventListener('blur',()=>keys={});
 /* two-player: the host runs the match; player 2 is handled by mirroring the table */
-let wait='',mode=0,Q,meter2=0,gm2=0,other=null,seen=0,seq=0,acts=[],lastSnap=null,sent=0;
+let my={x:0,z:-10,vx:0,vz:0,dash:0,cd:0},lag=0,wait='',mode=0,Q,meter2=0,gm2=0,other=null,seen=0,seq=0,acts=[],lastSnap=null,sent=0;
 let peer=null,conn=null,mine={},theirs={};
 const room={peers(){const l=[{peer:peer&&peer.id||'me',sameTab:true,presence:mine}];if(conn&&conn.open)l.push({peer:conn.peer,sameTab:false,presence:theirs});return l},
- presence(o){Object.assign(mine,o);if(conn&&conn.open)conn.send(mine)},
+ presence(o){Object.assign(mine,o);if(conn&&conn.dataChannel&&conn.dataChannel.bufferedAmount>4000)return;if(conn&&conn.open)conn.send(mine)},
  leave(){const p=peer;peer=conn=null;mine={};theirs={};if(p)p.destroy();invite('')}};
 function invite(t){document.getElementById('invite').textContent=t}
 function fresh(){return{x:0,z:-10,vx:0,vz:0,dash:0,cd:0,sw:0,swcd:0,slow:0,anim:0}}
@@ -261,6 +262,7 @@ function hostTick(dt){msgT-=dt;
  const fr=peers().find(p=>p.peer===other);if(!fr){other=null;room.presence({busy:null});newGame();return}
  const mine=keys,theirs=fr.presence.k||{};farSide();move(dt);flip();keys={...theirs};move(dt);
  for(const[n,c,k]of fr.presence.a||[])if(n>seen){seen=n;if(c!=='Enter'){keys={...k};onKey({code:c,preventDefault(){}})}}
+ if(fr.presence.p)Object.assign(P,fr.presence.p);
  keys=mine;flip();
  if(state==='rally'){
   if(ball.by===0)spin();else{flip();keys={...theirs};spin();keys=mine;flip()}
@@ -273,15 +275,22 @@ function hostTick(dt){msgT-=dt;
    if(Q.sw>0){flip();playerHit();flip()}}
   if(ball){trail.push({x:ball.x,y:ball.y,z:ball.z});if(trail.length>22)trail.shift()}}
  farSide();
- if(performance.now()-sent>50){sent=performance.now();const r=o=>o&&JSON.parse(JSON.stringify(o,(k,v)=>typeof v==='number'?Math.round(v*100)/100:v));
-  room.presence({s:r({b:ball,P,Q,m:[meter,meter2,gm,gm2],sc:score,sv:server,st:state,ry:rally,msg,mt:msgT,n:sent})})}}
-function send(){if(room)room.presence({j:other,k:{...keys},a:acts})}
+ if(performance.now()-sent>33){sent=performance.now();const r=o=>o&&JSON.parse(JSON.stringify(o,(k,v)=>typeof v==='number'?Math.round(v*100)/100:v));
+  room.presence({s:r({b:ball,P,Q,m:[meter,meter2,gm,gm2],sc:score,sv:server,st:state,ry:rally,msg,mt:msgT,n:sent,e:fr.presence.t})})}}
+function send(){if(room)room.presence({j:other,k:{...keys},a:acts,p:{x:my.x,z:my.z,vx:my.vx,vz:my.vz},t:Math.round(performance.now())})}
 function guestTick(dt){const h=peers().find(p=>p.peer===other);
  if(!h||!h.presence.h){quit();newGame();wait='The host left';return}
- const n=h.presence.s;
+ const n=h.presence.s;my.dash-=dt;my.cd-=dt;
+ if(!(my.dash>0)){my.vx=((keys.KeyD?1:0)-(keys.KeyA?1:0))*220;my.vz=((keys.KeyW?1:0)-(keys.KeyS?1:0))*180}
+ my.x=clamp(my.x+my.vx*dt,-150,150);my.z=clamp(my.z+my.vz*dt,-60,100);
+ if(performance.now()-sent>33){sent=performance.now();send()}
  if(n&&(!lastSnap||n.n!==lastSnap.n)){lastSnap=n;const c=o=>o&&{...o};ball=c(n.b);P=c(n.P);Q=c(n.Q);[meter,meter2,gm,gm2]=n.m;
-  score=[n.sc[1],n.sc[0]];server=n.sv;state=n.st;rally=n.ry;msg=n.msg;msgT=n.mt;flip()}
+  score=[n.sc[1],n.sc[0]];server=n.sv;state=n.st;rally=n.ry;msg=n.msg;msgT=n.mt;flip();
+  if(n.e){const r=Math.min(250,performance.now()-n.e);lag=lag?lag*.9+r*.1:r}
+  if(ball&&state==='rally')for(let t=lag/1000*(P.slow>0||Q.slow>0?.22:1);t>0&&ball.y>-40;t-=.008)step(ball,Math.min(t,.008))}
  else{msgT-=dt;if(ball&&state==='rally')step(ball,P.slow>0||Q.slow>0?dt*.22:dt)}
+ if(P){P.x=my.x;P.z=my.z;P.vx=my.vx;P.vz=my.vz}
+ if(Q){Q.x=clamp(Q.x+(Q.vx||0)*dt,-150,150);farSide()}
  if(ball){trail.push({x:ball.x,y:ball.y,z:ball.z});if(trail.length>22)trail.shift()}else trail=[]}
 const btns=document.querySelectorAll('button[data-l]');
 function setLevel(l){quit();level=l;btns.forEach((b,i)=>b.setAttribute('aria-pressed',i===l));newGame()}
